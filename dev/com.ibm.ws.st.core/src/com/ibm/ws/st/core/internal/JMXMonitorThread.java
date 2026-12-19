@@ -235,11 +235,7 @@ public class JMXMonitorThread extends AbstractMonitorThread {
                 }
             }
 
-            try {
-                Thread.sleep(POLLING_DELAY);
-            } catch (InterruptedException e) {
-                // ignore
-            }
+            waitForNextPoll();
         }
     }
 

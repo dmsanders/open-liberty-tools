@@ -11,6 +11,8 @@
 package com.ibm.ws.st.core.internal;
 
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.eclipse.debug.core.ILaunchManager;
 import org.eclipse.wst.server.core.IServer;
@@ -28,7 +30,8 @@ public abstract class AbstractMonitorThread extends Thread {
     public static final String SERVER_STATUS_POLLING_DELAY_PROPERTY = "com.ibm.ws.st.serverStatusPollingDelaySeconds";
 
     protected static int POLLING_DELAY = 3500;
-    protected boolean stopMonitor = false;
+    protected volatile boolean stopMonitor;
+    private final CountDownLatch stopped = new CountDownLatch(1);
 
     protected WebSphereServerBehaviour wsBehaviour;
     protected IServer server;
@@ -56,6 +59,15 @@ public abstract class AbstractMonitorThread extends Thread {
 
     public void stopMonitor() {
         stopMonitor = true;
+        stopped.countDown();
+    }
+
+    protected void waitForNextPoll() {
+        try {
+            stopped.await(POLLING_DELAY, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            // Recheck the stop flag immediately.
+        }
     }
 
     protected WebSphereRuntime getWebSphereRuntime() {

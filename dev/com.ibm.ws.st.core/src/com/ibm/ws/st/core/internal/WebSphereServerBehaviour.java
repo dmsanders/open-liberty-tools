@@ -477,14 +477,8 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
     public void stopMonitorThread() {
         if (Trace.ENABLED)
             Trace.trace(Trace.SSM, "Stop monitor thread");
-        if (monitorThread != null) {
+        if (monitorThread != null)
             monitorThread.stopMonitor();
-            try {
-                monitorThread.notify();
-            } catch (Exception e) {
-                // Do nothing
-            }
-        }
         monitorThread = null;
     }
 

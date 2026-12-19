@@ -11,6 +11,7 @@
 package com.ibm.ws.st.core.tests.config;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Proxy;
@@ -22,13 +23,64 @@ import java.util.concurrent.FutureTask;
 
 import org.eclipse.core.runtime.IStatus;
 import org.eclipse.core.runtime.NullProgressMonitor;
+import org.eclipse.debug.core.model.IProcess;
 import org.eclipse.wst.server.core.IServer;
 import org.junit.Test;
 
 import com.ibm.ws.st.core.internal.ConsoleLines;
+import com.ibm.ws.st.core.internal.ConsoleMonitorThread;
 import com.ibm.ws.st.core.internal.WebSphereServerBehaviour;
 
 public class ServerMonitorTest {
+    private static class Monitor extends ConsoleMonitorThread {
+        final CountDownLatch polling = new CountDownLatch(1);
+
+        Monitor() {
+            super(new WebSphereServerBehaviour(), new Object(), "test monitor");
+        }
+
+        @Override
+        public void run() {
+            polling.countDown();
+            waitForNextPoll();
+        }
+
+        static boolean check(int state, IProcess process) {
+            return needsStatusCheck(state, process);
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void stopWakesPollAndCannotBeLostBeforeWait() throws Exception {
+        Monitor monitor = new Monitor();
+        monitor.start();
+        monitor.polling.await();
+        monitor.stopMonitor();
+        monitor.join(1000);
+        assertFalse(monitor.isAlive());
+
+        Monitor stopped = new Monitor();
+        stopped.stopMonitor();
+        stopped.start();
+        stopped.join(1000);
+        assertFalse(stopped.isAlive());
+    }
+
+    @Test
+    public void skipRedundantStatusCommandsForLocalLaunches() {
+        IProcess running = (IProcess) Proxy.newProxyInstance(IProcess.class.getClassLoader(), new Class<?>[] { IProcess.class },
+                                                            (proxy, method, args) -> false);
+        IProcess terminated = (IProcess) Proxy.newProxyInstance(IProcess.class.getClassLoader(), new Class<?>[] { IProcess.class },
+                                                               (proxy, method, args) -> true);
+        assertFalse(Monitor.check(IServer.STATE_STARTING, null));
+        assertFalse(Monitor.check(IServer.STATE_STARTED, running));
+        assertTrue(Monitor.check(IServer.STATE_STARTED, terminated));
+        assertTrue(Monitor.check(IServer.STATE_STARTED, null));
+        assertTrue(Monitor.check(IServer.STATE_UNKNOWN, null));
+        assertTrue(Monitor.check(IServer.STATE_STOPPED, null));
+        assertTrue(Monitor.check(IServer.STATE_STOPPING, running));
+    }
+
     private static class Behaviour extends WebSphereServerBehaviour {
         static IStatus await(int state, Map<String, Integer> pending, NullProgressMonitor monitor, long timeout) {
             IServer server = (IServer) Proxy.newProxyInstance(IServer.class.getClassLoader(), new Class<?>[] { IServer.class },

@@ -46,26 +46,40 @@ import com.ibm.ws.st.core.internal.launch.StreamMonitor;
 
 public class ConsoleMonitorThread extends AbstractMonitorThread {
 
+    private volatile IProcess monitoredProcess;
     private IStreamListener streamListener;
     private IDebugEventSetListener processListener;
     protected final JsonReaderFactory jsonFactory = Json.createReaderFactory(null);
     protected static final String MESSAGE_KEY = "message";
 
-    ConsoleMonitorThread(WebSphereServerBehaviour wsBehaviour, Object serverStateSyncObj, String name) {
+    protected ConsoleMonitorThread(WebSphereServerBehaviour wsBehaviour, Object serverStateSyncObj, String name) {
         super(wsBehaviour, serverStateSyncObj, name);
+    }
+
+    protected static boolean needsStatusCheck(int state, IProcess process) {
+        // STARTING is driven by the ready message. No status result is consumed in that state.
+        if (state == IServer.STATE_STARTING)
+            return false;
+        // Eclipse reports termination for a local launch. ExternalProcess only tails a log.
+        return state != IServer.STATE_STARTED || process == null || process instanceof ExternalProcess || process.isTerminated();
     }
 
     @Override
     public void run() {
-        while (!stopMonitor) {
+        for (; !stopMonitor; waitForNextPoll()) {
             try {
                 int state = server.getServerState();
+                if (!needsStatusCheck(state, monitoredProcess))
+                    continue;
                 WebSphereRuntime wsRuntime = getWebSphereRuntime();
                 int serverStatus = -2; // Set to some value not returned by WebSphereRuntime.getServerStatus so can differentiate
                 if (wsRuntime != null && wsServer.getUserDirectory() != null) {
                     // getServerStatus returns -1 if timeout; 0 if the server is running; 1 if the server is stopped; 2 if the status is unknown.
                     serverStatus = wsRuntime.getServerStatus(wsServer.getServerInfo(), 20f, new NullProgressMonitor());
                 }
+                // A command can outlive the monitor or the server state it was checking.
+                if (stopMonitor || state != server.getServerState())
+                    continue;
                 if (serverStatus == 0) {
                     // Server process is running (0 status means running), but we aren't tracking the state yet so need to add the
                     // process listener to listen for console messages
@@ -163,11 +177,6 @@ public class ConsoleMonitorThread extends AbstractMonitorThread {
             } catch (Throwable t) {
                 if (Trace.ENABLED)
                     Trace.trace(Trace.WARNING, "Unable to verify server status", t);
-            }
-            try {
-                Thread.sleep(POLLING_DELAY);
-            } catch (InterruptedException e) {
-                // ignore
             }
         }
 
@@ -383,6 +392,7 @@ public class ConsoleMonitorThread extends AbstractMonitorThread {
             }
         };
         DebugPlugin.getDefault().addDebugEventListener(processListener);
+        monitoredProcess = newProcess;
 
         if (Trace.ENABLED)
             Trace.trace(Trace.SSM, "Added debug event listener for process: " + newProcess.getLabel());
@@ -392,6 +402,8 @@ public class ConsoleMonitorThread extends AbstractMonitorThread {
         if (Trace.ENABLED)
             Trace.trace(Trace.SSM, "Removing process listeners");
 
+        IProcess process = monitoredProcess;
+        monitoredProcess = null;
         if (processListener != null) {
             try {
                 DebugPlugin.getDefault().removeDebugEventListener(processListener);
@@ -404,10 +416,9 @@ public class ConsoleMonitorThread extends AbstractMonitorThread {
 
         if (streamListener != null) {
             try {
-                ILaunch launch = server.getLaunch();
-                if (launch != null) {
-                    launch.getProcesses()[0].getStreamsProxy().getOutputStreamMonitor().removeListener(streamListener);
-                    launch.getProcesses()[0].getStreamsProxy().getErrorStreamMonitor().removeListener(streamListener);
+                if (process != null) {
+                    process.getStreamsProxy().getOutputStreamMonitor().removeListener(streamListener);
+                    process.getStreamsProxy().getErrorStreamMonitor().removeListener(streamListener);
                 }
             } catch (Exception e) {
                 if (Trace.ENABLED)
