@@ -42,6 +42,7 @@ import com.ibm.ws.st.core.internal.WebSphereServerBehaviour.ApplicationStateTrac
 import com.ibm.ws.st.core.internal.jmx.JMXConnection;
 import com.ibm.ws.st.core.internal.launch.ConsoleStreamsProxy;
 import com.ibm.ws.st.core.internal.launch.ExternalProcess;
+import com.ibm.ws.st.core.internal.launch.StreamMonitor;
 
 public class ConsoleMonitorThread extends AbstractMonitorThread {
 
@@ -211,11 +212,21 @@ public class ConsoleMonitorThread extends AbstractMonitorThread {
         //    J2CA7014.adapter.not.found=J2CA7014W\: The resource adapter {0} could not be installed as it could not be found at location {1}.
         //    J2CA7020.adapter.not.updated=J2CA7020I\: Resource adapter {0} is not updated.
 
+        final IStreamMonitor output = newProcess.getStreamsProxy().getOutputStreamMonitor();
         streamListener = new IStreamListener() {
+            private final ConsoleLines stdout = new ConsoleLines();
+            private final ConsoleLines stderr = new ConsoleLines();
+
             @Override
             public void streamAppended(String text, IStreamMonitor monitor) {
                 if (Trace.ENABLED)
                     Trace.trace(Trace.SSM, "Stream appended: " + text);
+                // ConsoleReader already delivers individual lines without their delimiters.
+                if (!(monitor instanceof StreamMonitor)) {
+                    text = (monitor == output ? stdout : stderr).append(text);
+                    if (text.isEmpty())
+                        return;
+                }
                 StringTokenizer st = new StringTokenizer(text, "\r\n");
                 Activator actr = Activator.getInstance();
                 Properties serverMessageReplacementKey = null;
@@ -348,7 +359,7 @@ public class ConsoleMonitorThread extends AbstractMonitorThread {
                 return null;
             }
         };
-        newProcess.getStreamsProxy().getOutputStreamMonitor().addListener(streamListener);
+        output.addListener(streamListener);
         newProcess.getStreamsProxy().getErrorStreamMonitor().addListener(streamListener);
 
         if (Trace.ENABLED)
