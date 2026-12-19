@@ -623,26 +623,18 @@ public class Activator extends Plugin {
         messageHandler = handler;
     }
 
-    /**
-     * -2: has not been initialized
-     * -1: default value, wait forever
-     */
+    private static final long DEFAULT_PUBLISH_WAIT_MS = 120000;
     private long publishWaitTime = -2;
 
-    /**
-     * It will wait until the message appears before exit if it is not specified, an
-     * invalid number or a negative value
-     *
-     * @return
-     */
+    /** Zero disables the wait. An explicit negative value retains unlimited waiting. */
     public long getPreferencePublishWaitTimeMS() {
         if (publishWaitTime == -2) {
             try {
-                publishWaitTime = Long.parseLong(getPreference("publish.exit.timeout", "-1"));
+                publishWaitTime = Long.parseLong(getPreference("publish.exit.timeout", Long.toString(DEFAULT_PUBLISH_WAIT_MS)));
             } catch (NumberFormatException e) {
                 if (Trace.ENABLED)
                     Trace.trace(Trace.WARNING, "Hidden preference publish.exit.timeout" + " is invalid");
-                publishWaitTime = -1;
+                publishWaitTime = DEFAULT_PUBLISH_WAIT_MS;
             }
         }
         return publishWaitTime;

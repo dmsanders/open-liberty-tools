@@ -152,6 +152,7 @@ public class Messages extends NLS {
     public static String publishConfigSyncCanceled;
     public static String publishConfigSyncSuccess;
     public static String publishWaitingForStatus;
+    public static String publishStatusTimeout;
     public static String errorRemotePublishPackage;
     public static String errorRemotePublishTransfer;
     public static String errorRemoteConfigResolution;

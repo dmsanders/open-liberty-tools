@@ -1083,40 +1083,16 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
             waitForStatusMonitor.subTask(Messages.publishWaitingForStatus);
             waitForStatusMonitor.worked(100);
 
-            int numberOfAppsToWait = appTrackingMap.size();
-            int waitTicksPerApp = numberOfAppsToWait == 0 ? 900 : 900 / numberOfAppsToWait;
-
-            // wait for all started, updated and stopped messages before exit
-            long waitStartTime = System.currentTimeMillis();
-            long waitTime = Activator.getInstance().getPreferencePublishWaitTimeMS();
-
-            // When start the server, a publish is called.  We need to check if the server is started in the loop,
-            // otherwise, it can never exit.
-            int counter = 0; //print the trace once every 2 seconds.
-
             try {
-                while (getServer().getServerState() == IServer.STATE_STARTED &&
-                       multi.getSeverity() != IStatus.ERROR &&
-                       !appTrackingMap.isEmpty() &&
-                       (waitTime < 0 || System.currentTimeMillis() < (waitStartTime + waitTime)) &&
-                       !monitor.isCanceled()) {
-
-                    int appsProcessed = numberOfAppsToWait - appTrackingMap.size();
-                    numberOfAppsToWait -= appsProcessed;
-                    if (appsProcessed > 0)
-                        waitForStatusMonitor.worked(appsProcessed * waitTicksPerApp);
-
-                    try {
-                        if (Trace.ENABLED) {
-                            if (counter == 0) {
-                                Trace.trace(Trace.INFO, "waiting for message from applications: " + appTrackingMap.toString());
-                                counter = 20;
-                            } else
-                                counter--;
+                if (!multi.matches(IStatus.ERROR | IStatus.CANCEL)) {
+                    IStatus result = waitForApplicationStatus(getServer(), appTrackingMap, waitForStatusMonitor, Activator.getInstance().getPreferencePublishWaitTimeMS());
+                    if (!result.isOK()) {
+                        multi.add(result);
+                        for (PublishUnit unit : puList) {
+                            if (unit.getParent() == null && appTrackingMap.containsKey(unit.getModuleName()))
+                                setModulesPublishStates(unit, IServer.PUBLISH_STATE_FULL);
                         }
-                        Thread.sleep(100);
-                    } catch (InterruptedException e) {
-                        // nothing to do
+                        setServerPublishState(IServer.PUBLISH_STATE_FULL);
                     }
                 }
             } finally {
@@ -1133,7 +1109,7 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
             }
 
             long t = Activator.getInstance().getPreferenceRunOnServerDelayTimeMS();
-            if (getServer().getServerState() == IServer.STATE_STARTED && isRunOnServerWait && t > 0 && multi.getSeverity() != IStatus.ERROR) {
+            if (getServer().getServerState() == IServer.STATE_STARTED && isRunOnServerWait && t > 0 && !multi.matches(IStatus.ERROR | IStatus.CANCEL)) {
                 if (!monitor.isCanceled()) {
                     try {
                         if (Trace.ENABLED)
@@ -1155,6 +1131,45 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
             if (jmxConnection != null)
                 jmxConnection.disconnect();
         }
+    }
+
+    // A running application alone cannot confirm that a particular update succeeded.
+    protected static IStatus waitForApplicationStatus(IServer server, Map<String, Integer> pending, IProgressMonitor monitor, long timeout) {
+        long start = System.nanoTime();
+        long nextTrace = 0;
+        int count = pending.size();
+        int ticks = count == 0 ? 0 : 900 / count;
+        while (!monitor.isCanceled()) {
+            if (timeout == 0 || pending.isEmpty() || server.getServerState() != IServer.STATE_STARTED)
+                return Status.OK_STATUS;
+
+            int remaining = pending.size();
+            if (remaining < count) {
+                monitor.worked((count - remaining) * ticks);
+                count = remaining;
+            }
+            long elapsed = (System.nanoTime() - start) / 1000000;
+            if (Trace.ENABLED && elapsed >= nextTrace) {
+                Trace.trace(Trace.INFO, "waiting for message from applications: " + pending);
+                nextTrace = elapsed + 2000;
+            }
+            synchronized (pending) {
+                if (pending.isEmpty())
+                    return Status.OK_STATUS;
+                if (timeout > 0 && elapsed >= timeout) {
+                    String names = String.join(", ", pending.keySet());
+                    return new Status(IStatus.ERROR, Activator.PLUGIN_ID, NLS.bind(Messages.publishStatusTimeout, Long.toString(timeout), names));
+                }
+                try {
+                    // Notifications wake us immediately. Recheck cancellation and WTP state periodically.
+                    pending.wait(timeout < 0 ? 100 : Math.min(100, timeout - elapsed));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return Status.CANCEL_STATUS;
+                }
+            }
+        }
+        return Status.CANCEL_STATUS;
     }
 
     private void validatePublishUnits(List<PublishUnit> moduleList, List<String> errorModules, List<PublishUnit> errorApps) {
@@ -2071,7 +2086,9 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
         }
 
         Set<String> getAppNames() {
-            return appStates.keySet();
+            synchronized (appTrackingMap) {
+                return new HashSet<String>(appStates.keySet());
+            }
         }
 
         protected void addApplicationState(String applicationName, int state) {
@@ -2089,6 +2106,7 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
                         int trackedValue = trackState.intValue();
                         if ((state & trackedValue) != 0) {
                             appTrackingMap.remove(applicationName);
+                            appTrackingMap.notifyAll();
                         }
                     }
                 }
@@ -2121,14 +2139,18 @@ public class WebSphereServerBehaviour extends ServerBehaviourDelegate implements
         protected void andOpAppState(String applicationName, int state) {
             if (applicationName == null)
                 return;
-            Integer i = appStates.get(applicationName);
-            if (i != null) {
-                appStates.put(applicationName, Integer.valueOf(i.intValue() & state));
+            synchronized (appTrackingMap) {
+                Integer i = appStates.get(applicationName);
+                if (i != null) {
+                    appStates.put(applicationName, Integer.valueOf(i.intValue() & state));
+                }
             }
         }
 
         protected void clear() {
-            appStates.clear();
+            synchronized (appTrackingMap) {
+                appStates.clear();
+            }
         }
     }
 
